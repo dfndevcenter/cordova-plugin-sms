@@ -198,6 +198,7 @@ public class SMS extends CordovaPlugin {
             if (currSigs != null && currSigs.size() > 0) {
                 for (String sigHex : currSigs) {
                     System.out.println("SIG--------------------- "+sigHex);
+                    System.out.println("currSigs--------------------- "+currSigs);
                     if (!sigHex.isEmpty() && !apprSigs.contains(sigHex.trim())) {
                         PluginResult pluginResult = new PluginResult(PluginResult.Status.OK, false);
                         callback.sendPluginResult(pluginResult);
