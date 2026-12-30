@@ -46,6 +46,11 @@ import android.annotation.SuppressLint;
 import android.os.Build;
 import androidx.annotation.NonNull;
 
+import java.util.Set;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Collections;
+
 /**
  * This class echoes a string called from JavaScript.
  */
@@ -139,87 +144,192 @@ public class SMS extends CordovaPlugin {
         }
     }
 
-    private static List<String> getSigs(@NonNull PackageManager pm, @NonNull String packageName) {
+    private static List<String> getSigs(
+        @NonNull PackageManager pm,
+        @NonNull String packageName) {
+
         try {
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                PackageInfo packageInfo = pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES);
-                if (packageInfo == null
-                        || packageInfo.signingInfo == null) {
-                    return null;
+
+                PackageInfo packageInfo = pm.getPackageInfo(
+                        packageName,
+                        PackageManager.GET_SIGNING_CERTIFICATES
+                );
+
+                if (packageInfo == null ||
+                        packageInfo.signingInfo == null) {
+                    return Collections.emptyList();
                 }
+
+                Signature[] signatures;
+
                 if (packageInfo.signingInfo.hasMultipleSigners()) {
-                    return signatureDigest(packageInfo.signingInfo.getApkContentsSigners());
+
+                    signatures = packageInfo.signingInfo
+                            .getApkContentsSigners();
+
                 } else {
-                    return signatureDigest(packageInfo.signingInfo.getSigningCertificateHistory());
+
+                    signatures = packageInfo.signingInfo
+                            .getSigningCertificateHistory();
                 }
+
+                return signatureDigest(signatures);
+
             } else {
+
                 @SuppressLint("PackageManagerGetSignatures")
-                PackageInfo packageInfo = pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES);
-                if (packageInfo == null
-                        || packageInfo.signatures == null
-                        || packageInfo.signatures.length == 0
-                        || packageInfo.signatures[0] == null) {
-                    return null;
+                PackageInfo packageInfo = pm.getPackageInfo(
+                        packageName,
+                        PackageManager.GET_SIGNATURES
+                );
+
+                if (packageInfo == null ||
+                        packageInfo.signatures == null) {
+                    return Collections.emptyList();
                 }
+
                 return signatureDigest(packageInfo.signatures);
             }
+
         } catch (PackageManager.NameNotFoundException e) {
-            return null;
+
+            return Collections.emptyList();
         }
     }
 
     private static String signatureDigest(Signature sig) {
-        byte[] signature = sig.toByteArray();
+
+        if (sig == null) {
+            return null;
+        }
+
         try {
-            MessageDigest md = MessageDigest.getInstance("SHA256");
+            byte[] signature = sig.toByteArray();
+
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+
             byte[] digest = md.digest(signature);
-            return Base64.encodeToString(digest, Base64.DEFAULT);
+
+            return Base64.encodeToString(digest, Base64.NO_WRAP);
+
         } catch (NoSuchAlgorithmException e) {
             return null;
         }
     }
 
     private static List<String> signatureDigest(Signature[] sigList) {
+
         List<String> signaturesList = new ArrayList<>();
+
+        if (sigList == null) {
+            return signaturesList;
+        }
+
         for (Signature signature : sigList) {
-            if (signature != null) {
-                signaturesList.add(signatureDigest(signature));
+
+            String digest = signatureDigest(signature);
+
+            if (digest != null && !digest.isEmpty()) {
+                signaturesList.add(digest);
             }
         }
+
         return signaturesList;
     }
 
-    private boolean verifySig(Context context, CallbackContext callback) {
-        List<String> apprSigs = new ArrayList<>();
+    private boolean verifySig(
+        Context context,
+        CallbackContext callback) {
+
+        boolean isValid = false;
 
         try {
-            apprSigs.add(context.getString(context.getResources().getIdentifier( "sig_val", "string", context.getPackageName())));
-            List<String> currSigs = getSigs(context.getPackageManager(), context.getPackageName());
-            if (currSigs != null && currSigs.size() > 0) {
-                for (String sigHex : currSigs) {
-                    System.out.println("SIG--------------------- "+sigHex);
-                    System.out.println("currSigs--------------------- "+currSigs);
-                    if (!sigHex.isEmpty() && !apprSigs.contains(sigHex.trim())) {
-                        PluginResult pluginResult = new PluginResult(PluginResult.Status.OK, false);
-                        callback.sendPluginResult(pluginResult);
-                        return false;
-                    }
+
+            int resourceId = context.getResources().getIdentifier(
+                    "sig_val",
+                    "array",
+                    context.getPackageName()
+            );
+
+            if (resourceId == 0) {
+                throw new SecurityException(
+                        "Trusted signing certificates not configured"
+                );
+            }
+
+            String[] configuredSigs = context.getResources()
+                    .getStringArray(resourceId);
+
+            Set<String> approvedSigs = new HashSet<>();
+
+            for (String signature : configuredSigs) {
+
+                if (signature != null && !signature.trim().isEmpty()) {
+                    approvedSigs.add(signature.trim());
                 }
-                for (String sigHex : currSigs) {
-                    if (!sigHex.isEmpty() && apprSigs.contains(sigHex.trim())) {
-                        PluginResult pluginResult = new PluginResult(PluginResult.Status.OK, true);
-                        callback.sendPluginResult(pluginResult);
-                        return true;
+            }
+
+            List<String> currentSigs = getSigs(
+                    context.getPackageManager(),
+                    context.getPackageName()
+            );
+
+            if (currentSigs == null ||
+                    currentSigs.isEmpty() ||
+                    approvedSigs.isEmpty()) {
+
+                throw new SecurityException(
+                        "Signing certificate validation failed"
+                );
+            }
+
+            boolean hasMultipleSigners = false;
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+
+                PackageInfo packageInfo =
+                        context.getPackageManager().getPackageInfo(
+                                context.getPackageName(),
+                                PackageManager.GET_SIGNING_CERTIFICATES
+                        );
+
+                hasMultipleSigners =
+                        packageInfo.signingInfo != null &&
+                        packageInfo.signingInfo.hasMultipleSigners();
+            }
+
+            if (hasMultipleSigners) {
+
+                // Every active signer must be trusted.
+                isValid = approvedSigs.containsAll(currentSigs);
+
+            } else {
+
+                // At least one certificate in the signing
+                // lineage must match the trusted allowlist.
+                for (String signature : currentSigs) {
+
+                    if (approvedSigs.contains(signature.trim())) {
+                        isValid = true;
+                        break;
                     }
                 }
             }
 
+            System.out.println("CURRENT SIGNATURES: " + currentSigs);
+            System.out.println("APPROVED SIGNATURES: " + approvedSigs);
+            System.out.println("SIGNATURE VALIDATION: " + isValid);
+
         } catch (Exception e) {
+
             e.printStackTrace();
+            isValid = false;
         }
 
-        PluginResult pluginResult = new PluginResult(PluginResult.Status.OK, false);
-        callback.sendPluginResult(pluginResult);
-        return false;
+        callback.success(isValid);
+
+        return isValid;
     }
 }
